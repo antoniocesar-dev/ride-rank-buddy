@@ -3,7 +3,6 @@ import { useTrips } from '@/hooks/useTrips';
 import { transformTrips, transformSheetNoShowTrips, deriveDrivers, deriveBlocks, extractUniqueOccurrences, parseDateBR } from '@/services/dataAdapter';
 import { fetchEvaluations, upsertEvaluation, fetchDriverBlocks, unblockDriver as unblockDriverApi, resetManualOverride, createEvaluationLog, fetchDrivers, blockDriver as blockDriverApi, EvaluationRecord, DriverBlockRecord, DriverRecord } from '@/services/supabaseService';
 import { fetchRouteScores, RouteScoreRecord } from '@/services/routeScoreService';
-import { fetchVinculos, getVinculoForDriver, VinculoRecord, clearVinculoCache } from '@/services/vinculoService';
 import type { Trip, Driver, Block } from '@/data/mockData';
 import type { SheetTrip } from '@/services/sheetsService';
 import { useToast } from '@/hooks/use-toast';
@@ -98,7 +97,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [manualBlocks, setManualBlocks] = useState<DriverBlockRecord[]>([]);
   const [importedDrivers, setImportedDrivers] = useState<DriverRecord[]>([]);
   const [routeScores, setRouteScores] = useState<RouteScoreRecord[]>([]);
-  const [vinculos, setVinculos] = useState<VinculoRecord[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const { toast } = useToast();
 
@@ -108,12 +106,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
     fetchDriverBlocks().then(setManualBlocks).catch(console.error);
     fetchDrivers().then(setImportedDrivers).catch(console.error);
     fetchRouteScores().then(setRouteScores).catch(console.error);
-    fetchVinculos().then(setVinculos).catch(console.error);
   }, [refreshKey]);
 
   const refreshData = useCallback(() => {
     refreshSheet();
-    clearVinculoCache();
     setRefreshKey(k => k + 1);
   }, [refreshSheet]);
 
@@ -190,10 +186,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const d = deriveDrivers(t);
 
       // Status: only ATIVO or BLOQUEADO (blocked only by NO_SHOW or MANUAL)
+      // Vínculo vem do banco (drivers.vinculo), casado por driver_id canônico —
+      // sobrepõe o antigo casamento por nome. Operador edita via DriverDetailsDialog.
+      const vinculoById = new Map(
+        importedDrivers.map(rec => [normalizeId(rec.driver_id), (rec.vinculo || '').trim()])
+      );
+
       const adjustedDrivers: Driver[] = d.map(driver => {
-        // Extract clean name (without ID suffix) for vinculo matching
-        const cleanName = driver.nome.replace(/\s*\([^)]*\)$/, '');
-        const vinculo = getVinculoForDriver(vinculos, cleanName);
+        const vinculo = vinculoById.get(normalizeId(driver.id)) || '—';
         const base = { ...driver, vinculo };
         if (activelyBlockedIds.has(driver.id)) {
           return { ...base, status: 'BLOQUEADO' as const };
@@ -215,7 +215,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       blocks: [] as Block[],
       activeDrivers: [] as Driver[],
     };
-  }, [sheetTrips, ignoredOccurrences, evaluations, dateRange, manualBlocks, importedDrivers, routeScores, vinculos]);
+  }, [sheetTrips, ignoredOccurrences, evaluations, dateRange, manualBlocks, importedDrivers, routeScores]);
 
   const evaluateTrip = useCallback(async (tripId: string, driverId: string, driverName: string, evaluation: EvaluationData) => {
     const operador = evaluation.operador || 'Ana Costa';

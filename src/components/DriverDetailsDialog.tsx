@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertCircle, Building2, CalendarDays, FileText, MapPinned, Route, ShieldAlert, ShieldCheck, TimerReset, Trophy } from 'lucide-react';
 import type { Driver, Trip } from '@/data/mockData';
 import { buildDriverAnalysis, formatDriverRank, summarizeDriverRoutes, sortTripsByLatest, stripDriverIdSuffix } from '@/lib/driverDetails';
@@ -12,6 +12,23 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { createEvaluationLog, updateDriverVinculo } from '@/services/supabaseService';
+import { useToast } from '@/hooks/use-toast';
+
+// Enum canônico de vínculo (mesmos valores da planilha de cargas).
+const VINCULO_OPTIONS = [
+  'AGREGADO DEDICADO',
+  'AGREGADO',
+  'TERCEIRO',
+  'TERCEIRO DEDICADO',
+  'TERCEIRO (SEVERO)',
+  'PME',
+  'FROTA',
+  'PX',
+];
 
 interface DriverDetailsDialogProps {
   driver: Driver | null;
@@ -102,12 +119,53 @@ export function DriverDetailsDialog({
   open,
   onOpenChange,
 }: DriverDetailsDialogProps) {
-  const { evaluations, routeScores } = useData();
+  const { evaluations, routeScores, refreshData } = useData();
+  const { toast } = useToast();
 
   const sortedTrips = useMemo(() => sortTripsByLatest(driverTrips), [driverTrips]);
   const routeSummaries = useMemo(() => summarizeDriverRoutes(driverTrips), [driverTrips]);
   const displayName = driver ? stripDriverIdSuffix(driver.nome, driver.id) : '';
-  const vinculo = driver ? getDriverVinculoLabel(driver.vinculo) : 'Terceiros';
+
+  // Edição de vínculo (persiste em drivers.vinculo, auditado em evaluation_logs).
+  const [currentVinculo, setCurrentVinculo] = useState('');
+  const [editVinculo, setEditVinculo] = useState('');
+  const [vinculoOperador, setVinculoOperador] = useState('');
+  const [savingVinculo, setSavingVinculo] = useState(false);
+
+  useEffect(() => {
+    const raw = (driver?.vinculo ?? '').trim();
+    const clean = ['', '—', '-', 'â€”', 'Terceiros'].includes(raw) ? '' : raw;
+    setCurrentVinculo(clean);
+    setEditVinculo(clean);
+    setVinculoOperador('');
+  }, [driver?.id, driver?.vinculo]);
+
+  const vinculo = getDriverVinculoLabel(currentVinculo);
+
+  const handleSaveVinculo = async () => {
+    if (!driver) return;
+    const op = vinculoOperador.trim() || 'Operador';
+    const next = editVinculo.trim();
+    setSavingVinculo(true);
+    try {
+      await updateDriverVinculo(driver.id, displayName, next || null);
+      await createEvaluationLog({
+        driver_id: driver.id,
+        driver_name: displayName,
+        operador: op,
+        acao: 'EDICAO_VINCULO',
+        dados_antes: { vinculo: currentVinculo || null },
+        dados_depois: { vinculo: next || null },
+      });
+      setCurrentVinculo(next);
+      toast({ title: 'Vínculo atualizado', description: `${displayName}: ${next || 'Terceiros'}` });
+      refreshData();
+    } catch (e) {
+      toast({ title: 'Erro ao salvar vínculo', description: 'Tente novamente.', variant: 'destructive' });
+    } finally {
+      setSavingVinculo(false);
+    }
+  };
   const routeCount = routeSummaries.length;
   const hasRank = driverRank !== null && driverRank > 0 && totalDriversInRanking > 0;
   const rankLabel = formatDriverRank(driverRank, totalDriversInRanking);
@@ -247,6 +305,35 @@ export function DriverDetailsDialog({
             </TabsList>
 
             <TabsContent value="resumo" className="space-y-4">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-accent" /> Vinculo do Motorista
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                  <div className="space-y-1.5 sm:w-60">
+                    <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Vinculo</div>
+                    <Select value={editVinculo || '__none'} onValueChange={(v) => setEditVinculo(v === '__none' ? '' : v)}>
+                      <SelectTrigger><SelectValue placeholder="Terceiros" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none">Terceiros (sem vinculo)</SelectItem>
+                        {VINCULO_OPTIONS.map(opt => (
+                          <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5 sm:w-48">
+                    <div className="text-[11px] uppercase tracking-wider text-muted-foreground">Operador</div>
+                    <Input value={vinculoOperador} onChange={(e) => setVinculoOperador(e.target.value)} placeholder="Seu nome" />
+                  </div>
+                  <Button onClick={handleSaveVinculo} disabled={savingVinculo || editVinculo.trim() === currentVinculo.trim()}>
+                    {savingVinculo ? 'Salvando...' : 'Salvar vinculo'}
+                  </Button>
+                </CardContent>
+              </Card>
+
               <Card className={analysisToneClass}>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base flex items-center gap-2">

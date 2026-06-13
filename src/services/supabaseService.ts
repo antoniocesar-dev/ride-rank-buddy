@@ -112,6 +112,7 @@ export interface DriverRecord {
   id?: string;
   driver_id: string;
   driver_name: string;
+  vinculo?: string | null;
 }
 
 export async function fetchDrivers(): Promise<DriverRecord[]> {
@@ -133,6 +134,19 @@ export async function fetchDrivers(): Promise<DriverRecord[]> {
   }
   
   return allDrivers;
+}
+
+// Vínculo é atributo canônico do motorista (1 por driver_id). Editável pelo operador;
+// sobrepõe o seed inicial da planilha. Upsert por driver_id garante persistência mesmo
+// se o motorista ainda não estiver na tabela `drivers`.
+export async function updateDriverVinculo(driver_id: string, driver_name: string, vinculo: string | null): Promise<void> {
+  const { error } = await supabase
+    .from('drivers')
+    .upsert(
+      { driver_id, driver_name, vinculo: vinculo || null, updated_at: new Date().toISOString() } as any,
+      { onConflict: 'driver_id' }
+    );
+  if (error) throw error;
 }
 
 export async function upsertDrivers(drivers: { driver_id: string; driver_name: string }[]): Promise<void> {
